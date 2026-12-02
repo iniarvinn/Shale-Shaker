@@ -14,7 +14,7 @@ import { nitro } from 'nitro/vite'
 // Netlify perlu DEPLOY_TARGET=netlify (diset di netlify.toml).
 const isNetlify = process.env.DEPLOY_TARGET === 'netlify'
 
-const config = defineConfig({
+const config = defineConfig(({ command }) => ({
   resolve: { tsconfigPaths: true },
   server: {
     port: 3000,
@@ -27,11 +27,13 @@ const config = defineConfig({
   },
   plugins: [
     devtools(),
-    isNetlify ? netlify() : nitro(),
+    // nitro hanya dipakai saat build. Di dev, nitro mengambil alih request
+    // sehingga server.proxy '/api' -> Flask tidak jalan (riwayat/upload gagal).
+    isNetlify ? netlify() : command === 'build' ? nitro() : null,
     tailwindcss(),
     tanstackStart(),
     viteReact(),
   ],
-})
+}))
 
 export default config
