@@ -88,7 +88,7 @@ export function VideoUploadArea({ state, progress, video, onFile, onReset, video
           muted
           playsInline
           ref={videoRef}
-          className="w-full aspect-1280/720 bg-black object-contain"
+          className="w-full aspect-1280/720 bg-black object-contain rounded-xl border border-neutral-200 shadow-sm"
         />
         <div className="mt-4 flex justify-end">
           <Button
