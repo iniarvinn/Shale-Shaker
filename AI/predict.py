@@ -18,18 +18,23 @@ def latest_weights(root):
     return max(cands, key=lambda p: p.stat().st_mtime)
 
 
-def tiled_predict(model, img, tile, overlap, conf):
+def tiled_predict(model, img, tile, overlap, conf, batch=1):
     H, W = img.shape[:2]
     stride = tile - overlap
     canvas = np.zeros((H, W), np.uint8)
     boxes = []
-    for y0 in origins(H, tile, stride):
-        for x0 in origins(W, tile, stride):
-            crop = img[y0:y0 + tile, x0:x0 + tile]
-            ch, cw = crop.shape[:2]
-            r = model(crop, conf=conf, verbose=False)[0]
+    tiles = [(y0, x0)
+             for y0 in origins(H, tile, stride)
+             for x0 in origins(W, tile, stride)]
+    batch = max(1, int(batch))
+    for s in range(0, len(tiles), batch):
+        chunk = tiles[s:s + batch]
+        crops = [img[y0:y0 + tile, x0:x0 + tile] for y0, x0 in chunk]
+        results = model(crops, conf=conf, verbose=False)
+        for (y0, x0), crop, r in zip(chunk, crops, results):
             if r.masks is None:
                 continue
+            ch, cw = crop.shape[:2]
             for i, m in enumerate(r.masks.data.cpu().numpy()):
                 if m.shape != (ch, cw):
                     m = cv2.resize(m, (cw, ch), interpolation=cv2.INTER_NEAREST)

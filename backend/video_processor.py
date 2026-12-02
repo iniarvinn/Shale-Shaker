@@ -62,6 +62,17 @@ def _remux_to_browser_friendly(output_path: Path):
                 pass
 
 
+def _draw_masks(cv2, frame, polygons, color=(0, 255, 255), alpha=0.4):
+    if not polygons:
+        return frame
+    out = frame.copy()
+    overlay = frame.copy()
+    cv2.fillPoly(overlay, polygons, color)
+    cv2.addWeighted(overlay, alpha, out, 1 - alpha, 0, out)
+    cv2.polylines(out, polygons, True, color, 2)
+    return out
+
+
 def process_video(input_path, output_path, thumbnail_path, on_progress):
     try:
         import cv2
@@ -103,9 +114,11 @@ def process_video(input_path, output_path, thumbnail_path, on_progress):
 
     def build_stats(current_total_frames):
         # jumlah batu terdeteksi (dijumlahkan dari semua frame) untuk setiap detik
-        values = [s for s, _ in per_second.values()]
-        last_second = max(per_second) if per_second else 0
-        last_sum = per_second.get(last_second, [0, 0])[0]
+        # rata-rata batu per sampel dalam tiap detik, supaya tidak tergantung SHALE_SHAKER_RATE
+        means = {sec: s / n for sec, (s, n) in per_second.items() if n}
+        values = list(means.values())
+        last_second = max(means) if means else 0
+        last_sum = round(means.get(last_second, 0), 2)
         return {
             "status": "processing",
             "total_frames": current_total_frames,
@@ -115,36 +128,42 @@ def process_video(input_path, output_path, thumbnail_path, on_progress):
             "current_stones_per_second": last_sum,                                    # detik terakhir
             "max_stones_per_second": max(values) if values else 0,
             "stones_per_second_series": [
-                {"second": sec, "stones": s}
-                for sec, (s, _) in sorted(per_second.items())
+                {"second": sec, "stones": round(m, 2)}
+                for sec, m in sorted(means.items())
             ],
             "average_coverage": coverage_sum / processed if processed else 0.0,
             "max_coverage": max_coverage,
             "duration_seconds": processed / fps,
         }
 
+    # Seperti script-nestor/count.py: inferensi hanya tiap 1/rate detik (frame penuh, tanpa tile).
+    # Frame di antaranya memakai ulang mask sampel terakhir.
+    rate = float(os.getenv("SHALE_SHAKER_RATE", "1.0"))
+    step = max(1, round(fps / rate)) if rate > 0 else 1
+    count, coverage, polygons = 0, 0.0, []
+
     try:
         while True:
             success, frame = capture.read()
             if not success:
                 break
-            result = detector.predict(frame)
-            annotated = result.plot()
-            writer.write(annotated)
             processed += 1
-            count = len(result.boxes) if result.boxes is not None else 0
-            coverage = 0.0
-            if result.masks is not None:
-                coverage = float(result.masks.data.sum()) / (height * width) * 100
+            sampled = (processed - 1) % step == 0
+            if sampled:
+                # coverage = gabungan mask (tumpang tindih tidak dihitung dua kali), seperti count.py
+                count, coverage, polygons = detector.detect(frame)
+            annotated = _draw_masks(cv2, frame, polygons)
+            writer.write(annotated)
             frames_with_stone += int(count > 0)
             coverage_sum += coverage
             max_coverage = max(max_coverage, coverage)
 
-            # kelompokkan per detik video
-            second = int((processed - 1) / fps)
-            bucket = per_second.setdefault(second, [0, 0])
-            bucket[0] += count
-            bucket[1] += 1
+            # kelompokkan per detik video (hanya frame yang benar-benar diinferensi)
+            if sampled:
+                second = int((processed - 1) / fps)
+                bucket = per_second.setdefault(second, [0, 0])
+                bucket[0] += count
+                bucket[1] += 1
 
             if not thumbnail_written:
                 cv2.imwrite(str(thumbnail_path), annotated)

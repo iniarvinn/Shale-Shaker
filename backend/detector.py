@@ -61,6 +61,43 @@ class StoneDetector:
                     self._model = YOLO(str(self.model_path))
         return self._model
 
+    @staticmethod
+    def _roi(width, height):
+        """SHALE_SHAKER_ROI="x1,y1,x2,y2" as fractions (0-1) of the frame -> pixel box, or None."""
+        raw = os.getenv("SHALE_SHAKER_ROI", "").strip()
+        if not raw:
+            return None
+        try:
+            x1, y1, x2, y2 = (float(v) for v in raw.split(","))
+        except ValueError as error:
+            raise DetectorError(f"SHALE_SHAKER_ROI must be 'x1,y1,x2,y2' fractions, got {raw!r}") from error
+        if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
+            raise DetectorError(f"SHALE_SHAKER_ROI must satisfy 0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1, got {raw!r}")
+        return int(x1 * width), int(y1 * height), int(x2 * width), int(y2 * height)
+
     def predict(self, frame):
         conf_thresh = float(os.getenv("SHALE_SHAKER_CONF", "0.08"))
-        return self._get_model()(frame, conf=conf_thresh, verbose=False, retina_masks=True)[0]
+        kwargs = {"conf": conf_thresh, "verbose": False, "retina_masks": True}
+        # set to the imgsz the model was trained at (e.g. 1024); unset = Ultralytics default (640)
+        imgsz = os.getenv("SHALE_SHAKER_IMGSZ")
+        if imgsz:
+            kwargs["imgsz"] = int(imgsz)
+        return self._get_model()(frame, **kwargs)[0]
+
+    def detect(self, frame):
+        """Run the model (optionally only on the SHALE_SHAKER_ROI crop) and return
+        (count, coverage_pct, polygons) in full-frame coordinates.
+        coverage_pct is relative to the full frame, as before."""
+        height, width = frame.shape[:2]
+        roi = self._roi(width, height)
+        x1, y1 = (roi[0], roi[1]) if roi else (0, 0)
+        crop = frame[roi[1]:roi[3], roi[0]:roi[2]] if roi else frame
+        result = self.predict(crop)
+        count = len(result.boxes) if result.boxes is not None else 0
+        coverage, polygons = 0.0, []
+        if result.masks is not None:
+            union = result.masks.data.any(dim=0)
+            coverage = float(union.sum()) / (height * width) * 100
+            offset = [x1, y1]
+            polygons = [(p + offset).astype("int32") for p in result.masks.xy if len(p) >= 3]
+        return count, coverage, polygons
